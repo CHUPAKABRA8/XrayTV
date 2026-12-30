@@ -1,0 +1,32 @@
+# Gradle & Android build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+*.log
+
+# Signing keys & secrets
+*.jks
+*.keystore
+keystore.properties
+
+# Large binary dependencies (fetched via scripts/fetch-deps.ps1 or scripts/fetch-deps.sh)
+app/libs/*.aar
+app/src/main/assets/geoip.dat
+app/src/main/assets/geosite.dat
+
+# Local code graph cache
+graphify-out/
