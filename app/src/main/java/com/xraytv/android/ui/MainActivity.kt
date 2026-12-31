@@ -38,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : AppCompatActivity() {
 
@@ -48,13 +49,16 @@ class MainActivity : AppCompatActivity() {
     private var webServer: LanWebServer? = null
     private var installedAppsCache: List<InstalledAppItem> = emptyList()
     private var includeSystemApps: Boolean = false
+    private var appSearchQuery: String = ""
     private var pendingVpnStartAction: String? = null
     private var pingJob: Job? = null
+    private val activePingSessionId = AtomicLong(0L)
     private var livePingOverrides: MutableMap<String, Long> = mutableMapOf()
     private var lastExitIpSummary: String? = null
     private var serverSearchQuery: String = ""
     private var logFilter: String = "all"
     private var lastVpnStructuralKey: String = ""
+    private var lastAutoSubCheckMs: Long = 0L
 
     private lateinit var viewHome: View
     private lateinit var viewSettings: View
@@ -121,15 +125,6 @@ class MainActivity : AppCompatActivity() {
         reconcileStaleVpnState()
         showHome()
         refreshUi()
-
-        // Background auto-update due subscriptions (non-blocking)
-        lifecycleScope.launch {
-            val cnt = SubscriptionManager.autoUpdateDueSubscriptions(this@MainActivity)
-            if (cnt > 0) {
-                refreshUi()
-                toast("Автообновлено подписок: $cnt")
-            }
-        }
     }
 
     override fun onStart() {
@@ -143,6 +138,19 @@ class MainActivity : AppCompatActivity() {
         }
         reconcileStaleVpnState()
         refreshUi()
+
+        // Background auto-update due subscriptions (throttled to every 15 min)
+        val now = System.currentTimeMillis()
+        if (now - lastAutoSubCheckMs >= 15 * 60_000L) {
+            lastAutoSubCheckMs = now
+            lifecycleScope.launch {
+                val cnt = SubscriptionManager.autoUpdateDueSubscriptions(this@MainActivity)
+                if (cnt > 0) {
+                    refreshUi()
+                    toast("Автообновлено подписок: $cnt")
+                }
+            }
+        }
     }
 
     /**
@@ -172,7 +180,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        pingJob?.cancel()
+        stopActivePingScan(silent = true)
         stopLanWebServer(silent = true)
         super.onDestroy()
     }
@@ -299,6 +307,11 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     },
+                    onToggleAutoUpdate = {
+                        val enabled = SubscriptionManager.toggleSubscriptionAutoUpdate(this, sub.id)
+                        refreshUi()
+                        toast("Автообновление «${sub.name}»: ${if (enabled) "ВКЛ" else "ВЫКЛ"}")
+                    },
                     onDelete = {
                         SubscriptionManager.deleteSubscription(this, sub.id)
                         refreshUi()
@@ -396,7 +409,7 @@ class MainActivity : AppCompatActivity() {
                 TvDialogs.showTextSettingDialog(
                     context = this,
                     title = "Поиск серверов",
-                    hint = "Например: Германия, Нидерланды, WS, Reality...",
+                    hint = "Имя, адрес или протокол (VLESS, WS, Reality...)",
                     currentValue = serverSearchQuery
                 ) { q ->
                     serverSearchQuery = q.trim()
@@ -447,11 +460,14 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.btnRefreshAllSubs).setOnClickListener { updateAllSubscriptions() }
 
-        // Routing
-        findViewById<View>(R.id.btnPresetRu).setOnClickListener { setRoutingPreset(RoutingPreset.RU_BYPASS) }
-        findViewById<View>(R.id.btnPresetBlocked).setOnClickListener { setRoutingPreset(RoutingPreset.BLOCKED_ONLY) }
-        findViewById<View>(R.id.btnPresetGlobal).setOnClickListener { setRoutingPreset(RoutingPreset.GLOBAL) }
-        findViewById<View>(R.id.btnPresetCustom).setOnClickListener { setRoutingPreset(RoutingPreset.CUSTOM_ONLY) }
+        // Routing (clean default route + Bypass LAN + custom rules)
+        findViewById<View>(R.id.btnRouteDefaultVpn).setOnClickListener { setRoutingPreset(RoutingPreset.GLOBAL) }
+        findViewById<View>(R.id.btnRouteDefaultDirect).setOnClickListener { setRoutingPreset(RoutingPreset.DIRECT_DEFAULT) }
+        findViewById<View>(R.id.btnRoutingBypassLan).setOnClickListener {
+            AppStore.updateSettings(this) { it.copy(bypassLan = !it.bypassLan) }
+            refreshUi()
+            reloadIfConnected()
+        }
         findViewById<View>(R.id.btnAddRuleManual).setOnClickListener {
             TvDialogs.showEditRuleDialog(this) { newRule ->
                 val list = AppStore.loadRoutingRules(this).toMutableList()
@@ -484,11 +500,6 @@ class MainActivity : AppCompatActivity() {
             refreshUi()
             reloadIfConnected()
         }
-        findViewById<View>(R.id.btnBlockAds).setOnClickListener {
-            AppStore.updateSettings(this) { it.copy(blockAds = !it.blockAds) }
-            refreshUi()
-            reloadIfConnected()
-        }
         findViewById<View>(R.id.btnUpdateGeo).setOnClickListener {
             val s = AppStore.loadSettings(this)
             TvDialogs.showGeoSourceDialog(this, s.geoipUrl, s.geositeUrl) { newIpUrl, newSiteUrl ->
@@ -507,42 +518,36 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Apps split-tunneling
+        // Apps split-tunneling (universal tools)
         findViewById<View>(R.id.btnAppsAll).setOnClickListener { setPerAppMode(PerAppMode.ALL) }
         findViewById<View>(R.id.btnAppsBypass).setOnClickListener { setPerAppMode(PerAppMode.BYPASS) }
         findViewById<View>(R.id.btnAppsOnly).setOnClickListener { setPerAppMode(PerAppMode.PROXY_ONLY) }
+        findViewById<View>(R.id.btnAppsSearch).setOnClickListener {
+            if (appSearchQuery.isNotEmpty()) {
+                appSearchQuery = ""
+                refreshUi()
+                toast("Поиск сброшен")
+            } else {
+                TvDialogs.showTextSettingDialog(
+                    context = this,
+                    title = "Поиск приложения",
+                    hint = "Название или имя пакета...",
+                    currentValue = appSearchQuery
+                ) { q ->
+                    appSearchQuery = q.trim()
+                    refreshUi()
+                }
+            }
+        }
+        findViewById<View>(R.id.btnAppsClear).setOnClickListener {
+            AppStore.updateSettings(this) { it.copy(perAppPackages = emptySet()) }
+            refreshUi()
+            reloadIfConnected()
+            toast("Выбор приложений очищен")
+        }
         findViewById<View>(R.id.btnAppsShowSystem).setOnClickListener {
             includeSystemApps = !includeSystemApps
             loadInstalledAppsAsync()
-        }
-        findViewById<View>(R.id.btnAppsExcludeMedia).setOnClickListener {
-            lifecycleScope.launch {
-                if (installedAppsCache.isEmpty()) {
-                    installedAppsCache = withContext(Dispatchers.IO) {
-                        Formatters.getInstalledApps(this@MainActivity, includeSystemApps)
-                    }
-                }
-                val localMediaPkgs = setOf(
-                    "org.jellyfin.androidtv",
-                    "com.limelight",
-                    "org.videolan.vlc",
-                    "com.yablio.sendfilestotv",
-                    "com.cxinventor.file.explorer",
-                    "com.plexapp.android",
-                    "org.xbmc.kodi"
-                )
-                val installedSet = installedAppsCache.map { it.packageName }.toSet()
-                val matched = localMediaPkgs.intersect(installedSet)
-                AppStore.updateSettings(this@MainActivity) { s ->
-                    s.copy(
-                        perAppMode = PerAppMode.BYPASS,
-                        perAppPackages = s.perAppPackages + matched
-                    )
-                }
-                refreshUi()
-                reloadIfConnected()
-                toast("Исключено локальных приложений: ${matched.size}")
-            }
         }
 
         // Network & Xray settings (full TV control + manual inputs!)
@@ -613,14 +618,15 @@ class MainActivity : AppCompatActivity() {
             val cur = AppStore.loadSettings(this).domesticDns
             TvDialogs.showTextSettingDialog(
                 context = this,
-                title = "Домашний DNS (Direct / RU)",
+                title = "Прямой DNS (для Direct-правил)",
                 hint = "77.88.8.8",
                 currentValue = cur,
                 presets = listOf(
                     "Яндекс DNS (77.88.8.8)" to "77.88.8.8",
                     "Cloudflare (1.1.1.1)" to "1.1.1.1",
                     "Google (8.8.8.8)" to "8.8.8.8",
-                    "Роутер (192.168.0.1)" to "192.168.0.1"
+                    "Quad9 (9.9.9.9)" to "9.9.9.9",
+                    "AdGuard (94.140.14.14)" to "94.140.14.14"
                 )
             ) { v ->
                 if (v.isNotBlank()) {
@@ -649,7 +655,7 @@ class MainActivity : AppCompatActivity() {
             val presets = listOf(
                 "Выключена" to "off",
                 "Мягкая (tlshello, 10-20, 10-20)" to "tlshello|10-20|10-20",
-                "Агрессивная DPI РФ (1-3, 5-10, 10-20)" to "1-3|5-10|10-20",
+                "Агрессивная (1-3, 5-10, 10-20)" to "1-3|5-10|10-20",
                 "Длинная (tlshello, 50-100, 10-20)" to "tlshello|50-100|10-20"
             )
             TvDialogs.showTextSettingDialog(
@@ -695,11 +701,6 @@ class MainActivity : AppCompatActivity() {
             refreshUi()
             reloadIfConnected()
         }
-        findViewById<View>(R.id.btnSetBypassLan).setOnClickListener {
-            AppStore.updateSettings(this) { it.copy(bypassLan = !it.bypassLan) }
-            refreshUi()
-            reloadIfConnected()
-        }
         findViewById<View>(R.id.btnSetSniffing).setOnClickListener {
             AppStore.updateSettings(this) { it.copy(enableSniffing = !it.enableSniffing) }
             refreshUi()
@@ -723,9 +724,18 @@ class MainActivity : AppCompatActivity() {
             refreshUi()
             reloadIfConnected()
         }
-        findViewById<View>(R.id.btnSetAutoSub).setOnClickListener {
-            AppStore.updateSettings(this) { it.copy(autoUpdateSubsOnStart = !it.autoUpdateSubsOnStart) }
-            refreshUi()
+        findViewById<View>(R.id.btnSetSubUpdateInterval).setOnClickListener {
+            val curHours = AppStore.loadSettings(this).effectiveSubUpdateIntervalHours()
+            TvDialogs.showSubUpdateIntervalDialog(this, curHours) { hours ->
+                AppStore.updateSettings(this) {
+                    it.copy(
+                        subUpdateIntervalHours = hours,
+                        autoUpdateSubsOnStart = hours != 0
+                    )
+                }
+                refreshUi()
+                toast("Автообновление: ${formatSubUpdateInterval(hours)}")
+            }
         }
         findViewById<View>(R.id.btnSetLanSocks).setOnClickListener {
             AppStore.updateSettings(this) { it.copy(allowLanSocks = !it.allowLanSocks) }
@@ -916,6 +926,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cyclePingMode() {
+        stopActivePingScan(silent = true)
         val modes = PingMode.entries
         val updated = AppStore.updateSettings(this) { s ->
             val next = modes[(modes.indexOf(s.pingMode) + 1) % modes.size]
@@ -925,14 +936,33 @@ class MainActivity : AppCompatActivity() {
         toast("Проверка: ${updated.pingMode.titleRu}")
     }
 
-    private fun togglePingAll() {
-        if (pingJob?.isActive == true) {
-            pingJob?.cancel()
-            pingJob = null
-            livePingOverrides.clear()
+    private fun stopActivePingScan(silent: Boolean = false) {
+        val wasRunning = pingJob != null
+        activePingSessionId.incrementAndGet()
+        if (livePingOverrides.isNotEmpty()) {
+            val snapshot = livePingOverrides.toMap()
+            val merged = AppStore.loadServers(this).map { s ->
+                val ms = snapshot[s.id]
+                if (ms != null) s.copy(pingMs = ms) else s
+            }
+            AppStore.saveServers(this, merged)
+        }
+        SubscriptionManager.cancelActivePingScan()
+        pingJob?.cancel()
+        pingJob = null
+        livePingOverrides.clear()
+        if (::viewHome.isInitialized) {
             findViewById<TextView>(R.id.btnPingRun).text = "Проверить"
+        }
+        if (wasRunning && !silent) {
             toast("Проверка остановлена")
             refreshUi()
+        }
+    }
+
+    private fun togglePingAll() {
+        if (pingJob != null) {
+            stopActivePingScan(silent = false)
             return
         }
         val settings = AppStore.loadSettings(this)
@@ -943,6 +973,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val mode = settings.pingMode
+        val mySession = activePingSessionId.incrementAndGet()
         livePingOverrides.clear()
         findViewById<TextView>(R.id.btnPingRun).text = "Стоп (0/${targets.size})"
         toast("Запуск проверки (${mode.shortLabel})...")
@@ -955,23 +986,29 @@ class MainActivity : AppCompatActivity() {
                     modeOverride = mode,
                     subFilterId = subFilter
                 ) { done, total, serverId, pingMs ->
+                    if (activePingSessionId.get() != mySession) return@pingAllServers
                     livePingOverrides[serverId] = pingMs
                     val now = System.currentTimeMillis()
                     if (now - lastUiTick >= 220L || done == total) {
                         lastUiTick = now
                         runOnUiThread {
+                            if (activePingSessionId.get() != mySession) return@runOnUiThread
                             findViewById<TextView>(R.id.btnPingRun).text = "Стоп ($done/$total)"
                             refreshServerListOnly()
                         }
                     }
                 }
-                val alive = updated.filter { subFilter == null || it.subId == subFilter }.count { it.pingMs > 0 }
-                toast("${mode.shortLabel}: доступно $alive из ${targets.size}")
+                if (activePingSessionId.get() == mySession) {
+                    val alive = updated.filter { subFilter == null || it.subId == subFilter }.count { it.pingMs > 0 }
+                    toast("${mode.shortLabel}: доступно $alive из ${targets.size}")
+                }
             } finally {
-                pingJob = null
-                livePingOverrides.clear()
-                findViewById<TextView>(R.id.btnPingRun).text = "Проверить"
-                refreshUi()
+                if (activePingSessionId.get() == mySession) {
+                    pingJob = null
+                    livePingOverrides.clear()
+                    findViewById<TextView>(R.id.btnPingRun).text = "Проверить"
+                    refreshUi()
+                }
             }
         }
     }
@@ -1054,6 +1091,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateAllSubscriptions() {
+        stopActivePingScan(silent = true)
         val subs = AppStore.loadSubscriptions(this)
         if (subs.isEmpty()) {
             toast("Подписок нет — откройте «Подписки»")
@@ -1126,7 +1164,9 @@ class MainActivity : AppCompatActivity() {
         val webOn = webServer?.isRunning == true
 
         // Top bar
-        findViewById<TextView>(R.id.tvTopPreset).text = settings.routingPreset.titleRu
+        val routingMode = settings.effectiveRoutingMode()
+        findViewById<TextView>(R.id.tvTopPreset).text =
+            routingMode.titleRu + if (settings.bypassLan) " · LAN напрямую" else ""
         findViewById<TextView>(R.id.btnPingMode).text = "Метод: ${settings.pingMode.shortLabel}"
 
         // Power button
@@ -1201,12 +1241,16 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.btnSearchServers).text =
             if (serverSearchQuery.isNotEmpty()) "Поиск: $serverSearchQuery ×" else "Поиск"
         val filterBtn = findViewById<TextView>(R.id.btnSubFilter)
-        if (subs.isNotEmpty()) {
+        val hasMultipleSources = subs.size > 1 || (subs.isNotEmpty() && allServers.any { it.subId == null })
+        if (hasMultipleSources) {
             filterBtn.visibility = View.VISIBLE
             val activeFilterName = subs.firstOrNull { it.id == settings.activeSubFilterId }?.name ?: "Все"
             filterBtn.text = activeFilterName
         } else {
             filterBtn.visibility = View.GONE
+            if (settings.activeSubFilterId != null) {
+                AppStore.updateSettings(this) { it.copy(activeSubFilterId = null) }
+            }
         }
         findViewById<TextView>(R.id.btnHideDead).text =
             if (settings.hideDeadServers) "Живые: ВКЛ" else "Живые"
@@ -1238,24 +1282,31 @@ class MainActivity : AppCompatActivity() {
         subAdapter.submit(subs, counts)
 
         // Routing
-        findViewById<View>(R.id.btnPresetRu).isSelected = settings.routingPreset == RoutingPreset.RU_BYPASS
-        findViewById<View>(R.id.btnPresetBlocked).isSelected = settings.routingPreset == RoutingPreset.BLOCKED_ONLY
-        findViewById<View>(R.id.btnPresetGlobal).isSelected = settings.routingPreset == RoutingPreset.GLOBAL
-        findViewById<View>(R.id.btnPresetCustom).isSelected = settings.routingPreset == RoutingPreset.CUSTOM_ONLY
-        findViewById<TextView>(R.id.btnDomainStrategy).text = settings.domainStrategy
-        findViewById<TextView>(R.id.btnBlockAds).text = "Антиреклама: ${if (settings.blockAds) "ВКЛ" else "ВЫКЛ"}"
+        findViewById<View>(R.id.btnRouteDefaultVpn).isSelected = routingMode == RoutingPreset.GLOBAL
+        findViewById<View>(R.id.btnRouteDefaultDirect).isSelected = routingMode == RoutingPreset.DIRECT_DEFAULT
+        findViewById<TextView>(R.id.btnRoutingBypassLan).text =
+            "Обход LAN: ${if (settings.bypassLan) "ВКЛ" else "ВЫКЛ"}"
+        findViewById<TextView>(R.id.btnDomainStrategy).text = "Стратегия: ${settings.domainStrategy}"
         val geo = GeoAssetManager.getInfo(this)
         findViewById<TextView>(R.id.tvGeoStatus).text =
-            "Geo: geoip ${geo.geoipSizeKb} КБ · geosite ${geo.geositeSizeKb} КБ | Правил: ${rules.size} (OK — редактировать / приоритет / удалить)"
+            "Geo: geoip ${geo.geoipSizeKb} КБ · geosite ${geo.geositeSizeKb} КБ | Правил: ${rules.size} (приоритет сверху вниз; OK — меню)"
         ruleAdapter.submit(rules)
 
         // Apps
         findViewById<View>(R.id.btnAppsAll).isSelected = settings.perAppMode == PerAppMode.ALL
         findViewById<View>(R.id.btnAppsBypass).isSelected = settings.perAppMode == PerAppMode.BYPASS
         findViewById<View>(R.id.btnAppsOnly).isSelected = settings.perAppMode == PerAppMode.PROXY_ONLY
+        findViewById<TextView>(R.id.btnAppsSearch).text =
+            if (appSearchQuery.isNotEmpty()) "Поиск: $appSearchQuery ×" else "Поиск приложения"
+        findViewById<TextView>(R.id.btnAppsClear).text =
+            if (settings.perAppPackages.isNotEmpty()) "Сбросить (${settings.perAppPackages.size})" else "Сбросить выбор"
         findViewById<TextView>(R.id.btnAppsShowSystem).text =
             "Системные: ${if (includeSystemApps) "ВКЛ" else "ВЫКЛ"}"
-        appAdapter.submit(installedAppsCache, settings.perAppPackages)
+        val aq = appSearchQuery.lowercase()
+        val shownApps = if (aq.isEmpty()) installedAppsCache else installedAppsCache.filter {
+            it.label.lowercase().contains(aq) || it.packageName.lowercase().contains(aq)
+        }
+        appAdapter.submit(shownApps, settings.perAppPackages)
 
         // Network & Xray settings
         findViewById<TextView>(R.id.btnSetPingMode).text =
@@ -1269,7 +1320,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.btnSetRemoteDns).text =
             "Удалённый DNS (VPN): ${settings.remoteDns}"
         findViewById<TextView>(R.id.btnSetDomesticDns).text =
-            "Домашний DNS (Direct/RU): ${settings.domesticDns}"
+            "Прямой DNS (Direct): ${settings.domesticDns}"
         findViewById<TextView>(R.id.btnSetFakeDns).text =
             "FakeDNS (ускорение маршрутизации): ${if (settings.enableFakeDns) "ВКЛ" else "ВЫКЛ"}"
         findViewById<TextView>(R.id.btnSetMux).text =
@@ -1284,8 +1335,6 @@ class MainActivity : AppCompatActivity() {
             "IPv6 в туннеле: ${if (settings.enableIpv6) "ВКЛ" else "ВЫКЛ"}"
         findViewById<TextView>(R.id.btnSetInsecure).text =
             "Allow Insecure TLS: ${if (settings.allowInsecureTls) "ВКЛ" else "ВЫКЛ"}"
-        findViewById<TextView>(R.id.btnSetBypassLan).text =
-            "Обход локальной сети (LAN / ADB / Jellyfin): ${if (settings.bypassLan) "ВКЛ" else "ВЫКЛ"}"
         findViewById<TextView>(R.id.btnSetSniffing).text =
             "Sniffing доменов (http / tls / quic): ${if (settings.enableSniffing) "ВКЛ" else "ВЫКЛ"}"
         findViewById<TextView>(R.id.btnSetAutoBoot).text =
@@ -1294,10 +1343,19 @@ class MainActivity : AppCompatActivity() {
             "Автовосстановление туннеля после сна ТВ: ${if (settings.wakeRecovery) "ВКЛ" else "ВЫКЛ"}"
         findViewById<TextView>(R.id.btnSetLogLevel).text =
             "Уровень логов Xray-core: ${settings.logLevel}"
-        findViewById<TextView>(R.id.btnSetAutoSub).text =
-            "Автообновление подписок при старте: ${if (settings.autoUpdateSubsOnStart) "ВКЛ" else "ВЫКЛ"}"
+        findViewById<TextView>(R.id.btnSetSubUpdateInterval).text =
+            "Автообновление подписок: ${formatSubUpdateInterval(settings.effectiveSubUpdateIntervalHours())}"
         findViewById<TextView>(R.id.btnSetLanSocks).text =
             "Доступ к SOCKS5 в локальной сети (${settings.socksPort}): ${if (settings.allowLanSocks) "ВКЛ" else "ВЫКЛ"}"
+    }
+
+    private fun formatSubUpdateInterval(hours: Int): String = when (hours) {
+        0 -> "Выкл"
+        -1 -> "по заголовку подписки"
+        1 -> "каждый час"
+        72 -> "раз в 3 дня"
+        168 -> "раз в 7 дней"
+        else -> "каждые $hours ч"
     }
 
     private fun toast(msg: String) {

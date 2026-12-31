@@ -10,6 +10,7 @@ import com.xraytv.android.model.ServerProfile
 import com.xraytv.android.model.Subscription
 import com.xraytv.android.util.Formatters
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -29,7 +30,9 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class SubImportResult(
     val subscription: Subscription,
@@ -42,6 +45,22 @@ object SubscriptionManager {
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+
+    private val pingSessionGen = AtomicLong(0L)
+    private val activePingCancelFlag = AtomicBoolean(false)
+    private val activeProbeAborters = ConcurrentHashMap.newKeySet<() -> Unit>()
+
+    /**
+     * Immediately aborts any running ping scan: flips cancellation flag,
+     * closes in-flight TCP sockets, cancels OkHttp HEAD calls, and stops ephemeral HEAD Xray loops.
+     */
+    fun cancelActivePingScan() {
+        activePingCancelFlag.set(true)
+        pingSessionGen.incrementAndGet()
+        val snapshot = activeProbeAborters.toList()
+        activeProbeAborters.clear()
+        snapshot.forEach { abort -> runCatching { abort() } }
+    }
 
     suspend fun addOrUpdateSubscription(
         context: Context,
@@ -188,18 +207,32 @@ object SubscriptionManager {
 
     suspend fun autoUpdateDueSubscriptions(context: Context): Int = withContext(Dispatchers.IO) {
         val settings = AppStore.loadSettings(context)
-        if (!settings.autoUpdateSubsOnStart) return@withContext 0
+        val globalInterval = settings.effectiveSubUpdateIntervalHours()
+        if (globalInterval == 0) return@withContext 0
         val subs = AppStore.loadSubscriptions(context).filter { it.autoUpdate }
         val now = System.currentTimeMillis()
         var updatedCount = 0
         for (sub in subs) {
-            val intervalMs = sub.updateIntervalHours.coerceAtLeast(1) * 3600_000L
+            val hours = if (globalInterval < 0) sub.updateIntervalHours.coerceAtLeast(1) else globalInterval
+            val intervalMs = hours.toLong() * 3600_000L
             if (now - sub.lastUpdated >= intervalMs) {
                 val res = addOrUpdateSubscription(context, sub.url, sub.name, sub.id)
                 if (res.isSuccess) updatedCount++
             }
         }
         updatedCount
+    }
+
+    fun toggleSubscriptionAutoUpdate(context: Context, subId: String): Boolean {
+        var newState = true
+        val subs = AppStore.loadSubscriptions(context).map {
+            if (it.id == subId) {
+                newState = !it.autoUpdate
+                it.copy(autoUpdate = newState)
+            } else it
+        }
+        AppStore.saveSubscriptions(context, subs)
+        return newState
     }
 
     fun importRawLinksOrJson(context: Context, text: String): Result<Int> {
@@ -242,7 +275,8 @@ object SubscriptionManager {
     }
 
     /**
-     * Tests servers using Proxy GET, Proxy HEAD, or TCP with live streaming progress.
+     * Tests servers using Proxy GET, Proxy HEAD, or TCP with live streaming progress
+     * and immediate, clean cancellation via cancelActivePingScan().
      */
     suspend fun pingAllServers(
         context: Context,
@@ -250,6 +284,10 @@ object SubscriptionManager {
         subFilterId: String? = null,
         onProgress: ((done: Int, total: Int, serverId: String, pingMs: Long) -> Unit)? = null
     ): List<ServerProfile> = withContext(Dispatchers.IO) {
+        cancelActivePingScan()
+        val mySession = pingSessionGen.incrementAndGet()
+        activePingCancelFlag.set(false)
+
         val settings = AppStore.loadSettings(context)
         val mode = modeOverride ?: settings.pingMode
         val testUrl = settings.pingTestUrl.ifBlank { "https://www.gstatic.com/generate_204" }
@@ -274,33 +312,44 @@ object SubscriptionManager {
         val doneCounter = AtomicInteger(0)
         val loggedFirstErr = AtomicInteger(0)
 
+        fun isStopped(): Boolean = activePingCancelFlag.get() || pingSessionGen.get() != mySession
+
         try {
             coroutineScope {
                 targets.map { server ->
                     async {
+                        if (isStopped() || !isActive) return@async
                         semaphore.withPermit {
-                            if (!isActive) return@withPermit
+                            if (isStopped() || !isActive) return@withPermit
                             val (ms, err) = measureSingleServerDetailed(server, mode, testUrl, settings.allowInsecureTls)
+                            if (isStopped() || !isActive) return@withPermit
                             if (ms < 0 && !err.isNullOrBlank() && loggedFirstErr.incrementAndGet() <= 2) {
                                 AppStore.appendLog(context, "PING", "${mode.shortLabel} (${server.name}): $err")
                             }
                             results[server.id] = ms
                             val done = doneCounter.incrementAndGet()
-                            onProgress?.invoke(done, total, server.id, ms)
+                            if (!isStopped() && isActive) {
+                                onProgress?.invoke(done, total, server.id, ms)
+                            }
                         }
                     }
                 }.awaitAll()
             }
         } finally {
-            // Persist partial or complete results cleanly even if cancelled
-            val latest = AppStore.loadServers(context)
-            val merged = latest.map { s ->
-                val ms = results[s.id]
-                if (ms != null) s.copy(pingMs = ms) else s
+            // Persist completed partial results cleanly even when cancelled, unless superseded by a newer scan
+            withContext(NonCancellable) {
+                if (results.isNotEmpty() && pingSessionGen.get() <= mySession + 1L) {
+                    val latest = AppStore.loadServers(context)
+                    val merged = latest.map { s ->
+                        val ms = results[s.id]
+                        if (ms != null) s.copy(pingMs = ms) else s
+                    }
+                    AppStore.saveServers(context, merged)
+                    val alive = results.values.count { it > 0 }
+                    val suffix = if (activePingCancelFlag.get()) " (остановлено)" else ""
+                    AppStore.appendLog(context, "PING", "${mode.shortLabel}: живых $alive из ${results.size}$suffix")
+                }
             }
-            AppStore.saveServers(context, merged)
-            val alive = results.values.count { it > 0 }
-            AppStore.appendLog(context, "PING", "${mode.shortLabel}: живых $alive из ${results.size}")
         }
         AppStore.loadServers(context)
     }
@@ -388,14 +437,19 @@ object SubscriptionManager {
 
     private fun measureTcpPing(server: ServerProfile): Pair<Long, String?> {
         if (server.address.isBlank() || server.port <= 0) return -1L to "Нет адреса/порта"
+        val sock = Socket()
+        val aborter: () -> Unit = { runCatching { sock.close() } }
+        activeProbeAborters.add(aborter)
         return try {
             val start = System.nanoTime()
-            Socket().use { sock ->
-                sock.connect(InetSocketAddress(server.address, server.port), 3500)
+            sock.use {
+                it.connect(InetSocketAddress(server.address, server.port), 3500)
             }
             ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L) to null
         } catch (e: Exception) {
             -1L to (e.message ?: "TCP timeout")
+        } finally {
+            activeProbeAborters.remove(aborter)
         }
     }
 
@@ -418,22 +472,28 @@ object SubscriptionManager {
             override fun shutdown(): Long = 0
             override fun onEmitStatus(code: Long, msg: String?): Long = 0
         })
+        val probeClient = OkHttpClient.Builder()
+            .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)))
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .build()
+        val req = Request.Builder()
+            .url(testUrl)
+            .head()
+            .header("Connection", "close")
+            .build()
+        val call = probeClient.newCall(req)
+        val aborter: () -> Unit = {
+            runCatching { call.cancel() }
+            runCatching { controller.stopLoop() }
+        }
+        activeProbeAborters.add(aborter)
         return try {
             controller.startLoop(cfg, 0)
             delay(60L)
-            val probeClient = OkHttpClient.Builder()
-                .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)))
-                .connectTimeout(7, TimeUnit.SECONDS)
-                .readTimeout(7, TimeUnit.SECONDS)
-                .followRedirects(false)
-                .build()
-            val req = Request.Builder()
-                .url(testUrl)
-                .head()
-                .header("Connection", "close")
-                .build()
             val start = System.nanoTime()
-            probeClient.newCall(req).execute().use { resp ->
+            call.execute().use { resp ->
                 if (resp.code in 200..399) {
                     ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L) to null
                 } else {
@@ -443,6 +503,7 @@ object SubscriptionManager {
         } catch (e: Exception) {
             -1L to (e.message ?: "Proxy HEAD error")
         } finally {
+            activeProbeAborters.remove(aborter)
             runCatching { controller.stopLoop() }
         }
     }

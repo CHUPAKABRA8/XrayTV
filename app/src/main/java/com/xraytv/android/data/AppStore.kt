@@ -45,8 +45,11 @@ object AppStore {
     // ---- Settings ----
     fun loadSettings(context: Context): AppSettings {
         val raw = readTextOrNull(File(storeDir(context), "settings.json")) ?: return AppSettings()
-        return runCatching { gson.fromJson(raw, AppSettings::class.java) ?: AppSettings() }
+        val parsed = runCatching { gson.fromJson(raw, AppSettings::class.java) ?: AppSettings() }
             .getOrElse { AppSettings() }
+        // Normalize legacy presets cleanly while preserving all user settings
+        val normPreset = parsed.effectiveRoutingMode()
+        return if (parsed.routingPreset != normPreset) parsed.copy(routingPreset = normPreset) else parsed
     }
 
     fun saveSettings(context: Context, settings: AppSettings) {
@@ -86,12 +89,7 @@ object AppStore {
     // ---- Custom Routing Rules ----
     fun loadRoutingRules(context: Context): List<RoutingRule> {
         val file = File(storeDir(context), "routing_rules.json")
-        val raw = readTextOrNull(file)
-        if (raw == null) {
-            val defaults = defaultSampleRules()
-            saveRoutingRules(context, defaults)
-            return defaults
-        }
+        val raw = readTextOrNull(file) ?: return emptyList()
         val type = object : TypeToken<List<RoutingRule>>() {}.type
         return runCatching { gson.fromJson<List<RoutingRule>>(raw, type) ?: emptyList() }
             .getOrElse { emptyList() }
@@ -100,23 +98,6 @@ object AppStore {
     fun saveRoutingRules(context: Context, rules: List<RoutingRule>) {
         writeAtomic(File(storeDir(context), "routing_rules.json"), gson.toJson(rules))
     }
-
-    private fun defaultSampleRules(): List<RoutingRule> = listOf(
-        RoutingRule(
-            id = "sample-youtube-proxy",
-            name = "YouTube / GoogleVideo -> VPN",
-            enabled = true,
-            outboundTag = "proxy",
-            domains = listOf("geosite:youtube", "domain:googlevideo.com", "domain:ytimg.com")
-        ),
-        RoutingRule(
-            id = "sample-ru-direct",
-            name = "Локальные RU-кинотеатры -> Напрямую",
-            enabled = true,
-            outboundTag = "direct",
-            domains = listOf("domain:kinopoisk.ru", "domain:ivi.ru", "domain:okko.tv", "domain:wink.ru", "regexp:^.*\\.ru$")
-        )
-    )
 
     // ---- Runtime VPN Status ----
     fun loadVpnStatus(context: Context): VpnStatusSnapshot {

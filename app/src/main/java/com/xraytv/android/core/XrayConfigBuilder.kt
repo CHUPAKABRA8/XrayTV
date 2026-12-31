@@ -322,17 +322,15 @@ object XrayConfigBuilder {
             servers.add("fakedns")
         }
 
-        // 1. Direct DNS for proxy server hostname, LAN private, & direct rules
+        val mode = settings.effectiveRoutingMode()
+
+        // 1. Collect explicit domain sets for split-DNS
         val directDomains = linkedSetOf<String>()
         if (profile.address.isNotBlank() && !isIpAddress(profile.address)) {
             directDomains.add("full:${profile.address}")
         }
         if (settings.bypassLan) {
             directDomains.add("geosite:private")
-        }
-        if (settings.routingPreset == RoutingPreset.RU_BYPASS || settings.routingPreset == RoutingPreset.BLOCKED_ONLY) {
-            directDomains.add("geosite:private")
-            directDomains.add("geosite:category-ru")
         }
         val proxyDomains = linkedSetOf<String>()
         customRules.filter { it.enabled }.forEach { r ->
@@ -348,17 +346,21 @@ object XrayConfigBuilder {
             }
         }
 
-        // Explicit custom proxy-rule domains resolve via remote DNS first (overrides broad direct rules)
-        if (proxyDomains.isNotEmpty()) {
-            servers.add(buildDnsServerObj(remoteDns, "dns-remote", proxyDomains, skipFallback = true))
-        }
-
-        // Primary default DNS routed through VPN proxy (no leak to domestic DNS!)
-        servers.add(buildDnsServerObj(remoteDns, "dns-remote", emptySet(), skipFallback = false))
-
-        // Domestic DNS ONLY for matched direct domains & proxy hostname (skipFallback = true prevents leaks!)
-        if (directDomains.isNotEmpty()) {
-            servers.add(buildDnsServerObj(domesticDns, "dns-domestic", directDomains, skipFallback = true))
+        if (mode == RoutingPreset.DIRECT_DEFAULT) {
+            // Default traffic goes direct -> default DNS is domestic, explicit proxy rules use remote DNS
+            if (proxyDomains.isNotEmpty()) {
+                servers.add(buildDnsServerObj(remoteDns, "dns-remote", proxyDomains, skipFallback = true))
+            }
+            servers.add(buildDnsServerObj(domesticDns, "dns-domestic", emptySet(), skipFallback = false))
+        } else {
+            // Default traffic goes via VPN -> default DNS is remote, explicit direct rules & proxy host use domestic DNS
+            if (proxyDomains.isNotEmpty()) {
+                servers.add(buildDnsServerObj(remoteDns, "dns-remote", proxyDomains, skipFallback = true))
+            }
+            servers.add(buildDnsServerObj(remoteDns, "dns-remote", emptySet(), skipFallback = false))
+            if (directDomains.isNotEmpty()) {
+                servers.add(buildDnsServerObj(domesticDns, "dns-domestic", directDomains, skipFallback = true))
+            }
         }
 
         dns.add("servers", servers)
@@ -423,81 +425,32 @@ object XrayConfigBuilder {
             addProperty("outboundTag", "proxy")
         })
 
-        // 3. Bypass LAN private IPs
+        // 3. Bypass LAN private IPs & domains
         if (settings.bypassLan) {
             rules.add(JsonObject().apply {
                 addProperty("type", "field")
                 add("ip", JsonArray().apply { add("geoip:private") })
                 addProperty("outboundTag", "direct")
             })
+            rules.add(JsonObject().apply {
+                addProperty("type", "field")
+                add("domain", JsonArray().apply { add("geosite:private") })
+                addProperty("outboundTag", "direct")
+            })
         }
 
-        // 4. User custom rules
+        // 4. User custom rules (strict top-down priority, zero hidden preset rules)
         for (rule in customRules.filter { it.enabled }) {
             buildRoutingRuleJsons(rule).forEach { rules.add(it) }
         }
 
-        // 5. Optional AdBlock
-        if (settings.blockAds) {
+        // 5. Default route (either proxy via outbound[0] or explicit direct catch-all)
+        if (settings.effectiveRoutingMode() == RoutingPreset.DIRECT_DEFAULT) {
             rules.add(JsonObject().apply {
                 addProperty("type", "field")
-                add("domain", JsonArray().apply { add("geosite:category-ads-all") })
-                addProperty("outboundTag", "block")
+                addProperty("network", "tcp,udp")
+                addProperty("outboundTag", "direct")
             })
-        }
-
-        // 6. Preset rules
-        when (settings.routingPreset) {
-            RoutingPreset.RU_BYPASS -> {
-                rules.add(JsonObject().apply {
-                    addProperty("type", "field")
-                    add("domain", JsonArray().apply {
-                        add("geosite:private")
-                        add("geosite:category-ru")
-                    })
-                    addProperty("outboundTag", "direct")
-                })
-                rules.add(JsonObject().apply {
-                    addProperty("type", "field")
-                    add("ip", JsonArray().apply {
-                        add("geoip:private")
-                        add("geoip:ru")
-                    })
-                    addProperty("outboundTag", "direct")
-                })
-            }
-
-            RoutingPreset.BLOCKED_ONLY -> {
-                rules.add(JsonObject().apply {
-                    addProperty("type", "field")
-                    add("domain", JsonArray().apply {
-                        add("geosite:youtube")
-                        add("geosite:google")
-                        add("geosite:twitch")
-                        add("geosite:netflix")
-                        add("geosite:spotify")
-                        add("geosite:discord")
-                        add("geosite:twitter")
-                        add("geosite:instagram")
-                        add("geosite:facebook")
-                        add("geosite:openai")
-                        add("geosite:telegram")
-                    })
-                    addProperty("outboundTag", "proxy")
-                })
-                rules.add(JsonObject().apply {
-                    addProperty("type", "field")
-                    add("ip", JsonArray().apply { add("geoip:telegram") })
-                    addProperty("outboundTag", "proxy")
-                })
-                rules.add(JsonObject().apply {
-                    addProperty("type", "field")
-                    addProperty("network", "tcp,udp")
-                    addProperty("outboundTag", "direct")
-                })
-            }
-
-            RoutingPreset.GLOBAL, RoutingPreset.CUSTOM_ONLY -> Unit
         }
 
         routing.add("rules", rules)

@@ -13,6 +13,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.ContextCompat
+import com.xraytv.android.R
 import com.xraytv.android.core.RoutingMatcher
 import com.xraytv.android.core.XrayConfigBuilder
 import com.xraytv.android.model.AppSettings
@@ -208,7 +210,7 @@ object TvDialogs {
             orientation = LinearLayout.VERTICAL
             setPadding(36, 24, 36, 12)
         }
-        val et = styledEditText(context, "kinopoisk.ru, youtube.com, 192.168.0.1...")
+        val et = styledEditText(context, "example.com, 192.168.1.1...")
         val tvRes = TextView(context).apply {
             text = "Введите домен или IPv4 и нажмите «Проверить»"
             setTextColor(Color.parseColor("#94A3B8"))
@@ -285,7 +287,15 @@ object TvDialogs {
                             .setPositiveButton("Скачать") { _, _ ->
                                 val u1 = etIp.text.toString().trim()
                                 val u2 = etSite.text.toString().trim()
-                                if (u1.startsWith("http") && u2.startsWith("http")) onSelect(u1, u2)
+                                if (u1.startsWith("http://", true) || u1.startsWith("https://", true)) {
+                                    if (u2.startsWith("http://", true) || u2.startsWith("https://", true)) {
+                                        onSelect(u1, u2)
+                                    } else {
+                                        Toast.makeText(context, "Некорректный URL geosite.dat", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    Toast.makeText(context, "Некорректный URL geoip.dat", Toast.LENGTH_SHORT).show()
+                                }
                             }
                             .setNegativeButton("Отмена", null)
                             .show()
@@ -338,16 +348,75 @@ object TvDialogs {
         sub: Subscription,
         onUpdate: () -> Unit,
         onEdit: () -> Unit,
+        onToggleAutoUpdate: () -> Unit,
         onDelete: () -> Unit
     ) {
-        val items = arrayOf("Обновить подписку", "Изменить URL / название", "Удалить подписку и её серверы")
+        val items = arrayOf(
+            "Обновить подписку",
+            "Изменить URL / название",
+            "Автообновление: ${if (sub.autoUpdate) "ВКЛ" else "ВЫКЛ"} (переключить)",
+            "Удалить подписку и её серверы"
+        )
         AlertDialog.Builder(context, androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert)
             .setTitle(sub.name)
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> onUpdate()
                     1 -> onEdit()
-                    2 -> onDelete()
+                    2 -> onToggleAutoUpdate()
+                    3 -> onDelete()
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    fun showSubUpdateIntervalDialog(
+        context: Context,
+        currentHours: Int,
+        onSelect: (hours: Int) -> Unit
+    ) {
+        val presets = listOf(
+            "Выключено" to 0,
+            "По заголовку подписки (profile-update-interval)" to -1,
+            "Каждый час (1 ч)" to 1,
+            "Каждые 6 часов" to 6,
+            "Каждые 12 часов" to 12,
+            "Каждые 24 часа" to 24,
+            "Раз в 3 дня (72 ч)" to 72,
+            "Раз в 7 дней (168 ч)" to 168
+        )
+        val labels = presets.map { (title, h) ->
+            if (h == currentHours) "● $title" else title
+        }.toMutableList().apply { add("Указать часы вручную...") }.toTypedArray()
+
+        AlertDialog.Builder(context, androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert)
+            .setTitle("Таймер автообновления подписок")
+            .setItems(labels) { _, which ->
+                if (which < presets.size) {
+                    onSelect(presets[which].second)
+                } else {
+                    val container = LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(36, 24, 36, 12)
+                    }
+                    val et = styledEditText(context, "Интервал в часах (например: 48)", if (currentHours > 0) currentHours.toString() else "24")
+                    et.inputType = InputType.TYPE_CLASS_NUMBER
+                    container.addView(label(context, "Интервал в часах (0 — отключить):"))
+                    container.addView(et)
+                    AlertDialog.Builder(context, androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert)
+                        .setTitle("Свой интервал (часы)")
+                        .setView(container)
+                        .setPositiveButton("Сохранить") { _, _ ->
+                            val parsed = et.text.toString().trim().toIntOrNull()
+                            if (parsed != null && parsed >= 0) {
+                                onSelect(parsed.coerceAtMost(720))
+                            } else {
+                                Toast.makeText(context, "Введите целое число часов", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .setNegativeButton("Отмена", null)
+                        .show()
                 }
             }
             .setNegativeButton("Отмена", null)
@@ -361,6 +430,8 @@ object TvDialogs {
     ) {
         val outbounds = arrayOf("direct", "proxy", "block")
         var selectedOutbound = existing?.outboundTag ?: "direct"
+        val networks = arrayOf("", "tcp", "udp", "tcp,udp")
+        var selectedNetwork = existing?.network.orEmpty()
 
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -368,16 +439,16 @@ object TvDialogs {
         }
         val etName = styledEditText(context, "Название правила", existing?.name.orEmpty())
         val tvOut = TextView(context).apply {
-            text = "Действие (нажмите для смены): ${selectedOutbound.uppercase()}"
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setBackgroundColor(Color.parseColor("#1D2433"))
+            text = "Действие (OK — сменить): ${selectedOutbound.uppercase()}"
+            setBackgroundResource(R.drawable.tv_btn_bg)
+            setTextColor(ContextCompat.getColorStateList(context, R.color.tv_btn_text))
             setPadding(24, 18, 24, 18)
             isFocusable = true
             isClickable = true
             setOnClickListener {
                 val next = outbounds[(outbounds.indexOf(selectedOutbound) + 1) % outbounds.size]
                 selectedOutbound = next
-                text = "Действие (нажмите для смены): ${selectedOutbound.uppercase()}"
+                text = "Действие (OK — сменить): ${selectedOutbound.uppercase()}"
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -386,17 +457,35 @@ object TvDialogs {
         }
         val etDomains = styledEditText(
             context,
-            "domain:youtube.com, geosite:category-ru, regexp:^.*\\.ru$",
+            "domain:example.com, geosite:category-ru, regexp:^.*\\.ru$",
             existing?.domains?.joinToString("\n").orEmpty(),
             multiline = true
         )
         val etIps = styledEditText(
             context,
-            "geoip:ru, geoip:private, 192.168.0.0/16",
+            "geoip:ru, geoip:private, 192.168.1.0/24",
             existing?.ips?.joinToString("\n").orEmpty(),
             multiline = false
         )
         val etPorts = styledEditText(context, "Порты (напр. 80,443 или пусто)", existing?.ports.orEmpty())
+        val tvNet = TextView(context).apply {
+            fun labelNet(n: String) = if (n.isBlank()) "Любая (TCP + UDP)" else n.uppercase()
+            text = "Сеть (OK — сменить): ${labelNet(selectedNetwork)}"
+            setBackgroundResource(R.drawable.tv_btn_bg)
+            setTextColor(ContextCompat.getColorStateList(context, R.color.tv_btn_text))
+            setPadding(24, 16, 24, 16)
+            isFocusable = true
+            isClickable = true
+            setOnClickListener {
+                val idx = networks.indexOf(selectedNetwork).coerceAtLeast(0)
+                selectedNetwork = networks[(idx + 1) % networks.size]
+                text = "Сеть (OK — сменить): ${labelNet(selectedNetwork)}"
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 8 }
+        }
 
         container.addView(label(context, "Название:"))
         container.addView(etName)
@@ -407,6 +496,7 @@ object TvDialogs {
         container.addView(etIps)
         container.addView(label(context, "Порты:"))
         container.addView(etPorts)
+        container.addView(tvNet)
 
         val scroll = ScrollView(context).apply { addView(container) }
         AlertDialog.Builder(context, androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert)
@@ -428,7 +518,7 @@ object TvDialogs {
                     domains = domains,
                     ips = ips,
                     ports = ports,
-                    network = existing?.network.orEmpty()
+                    network = selectedNetwork
                 )
                 onSave(rule)
             }
@@ -470,13 +560,14 @@ object TvDialogs {
     fun showQuickRulePresetsDialog(context: Context, onAdd: (RoutingRule) -> Unit) {
         val presets = listOf(
             RoutingRule(
-                name = "kodik+ru (Kodik + РФ сайты напрямую)",
+                name = "RU домены (.ru / .рф / category-ru)",
+                outboundTag = "direct",
+                domains = listOf("geosite:category-ru", "regexp:.*\\.ru$", "regexp:.*\\.xn--p1ai$")
+            ),
+            RoutingRule(
+                name = "Kodik CDN",
                 outboundTag = "direct",
                 domains = listOf(
-                    "domain:avito.st",
-                    "geosite:category-ru",
-                    "regexp:.*\\.ru$",
-                    "regexp:.*\\.xn--p1ai$",
                     "domain:kodik-storage.com",
                     "domain:zerocdn.com",
                     "domain:aniqit.com",
@@ -488,56 +579,44 @@ object TvDialogs {
                     "domain:kodikplayer.com",
                     "domain:anivod.com",
                     "regexp:.*kodik.*",
-                    "domain:solodcdn.com",
-                    "domain:radiotech.su",
-                    "domain:4pda.to"
+                    "domain:solodcdn.com"
                 )
             ),
             RoutingRule(
-                name = "YouTube -> VPN",
+                name = "YouTube",
                 outboundTag = "proxy",
                 domains = listOf("geosite:youtube", "domain:googlevideo.com", "domain:ytimg.com")
             ),
             RoutingRule(
-                name = "Twitch -> VPN",
+                name = "Twitch",
                 outboundTag = "proxy",
                 domains = listOf("geosite:twitch", "domain:ttvnw.net", "domain:jtvnw.net")
             ),
             RoutingRule(
-                name = "Discord -> VPN",
+                name = "Discord",
                 outboundTag = "proxy",
                 domains = listOf("geosite:discord", "domain:discord.gg", "domain:discordapp.net")
             ),
             RoutingRule(
-                name = "Telegram -> VPN",
+                name = "Telegram",
                 outboundTag = "proxy",
                 domains = listOf("geosite:telegram"),
                 ips = listOf("geoip:telegram")
             ),
             RoutingRule(
-                name = "OpenAI / Gemini / Claude -> VPN",
+                name = "OpenAI / AI-сервисы",
                 outboundTag = "proxy",
                 domains = listOf("geosite:openai", "domain:anthropic.com", "domain:claude.ai", "domain:gemini.google.com")
             ),
             RoutingRule(
-                name = "РФ онлайн-кинотеатры -> Напрямую",
-                outboundTag = "direct",
-                domains = listOf("domain:kinopoisk.ru", "domain:ivi.ru", "domain:okko.tv", "domain:wink.ru", "domain:kion.ru", "domain:start.ru")
-            ),
-            RoutingRule(
-                name = "Все .ru и .рф домены -> Напрямую",
-                outboundTag = "direct",
-                domains = listOf("regexp:^.*\\.ru$", "regexp:^.*\\.xn--p1ai$")
-            ),
-            RoutingRule(
-                name = "Блокировка рекламы -> Block",
+                name = "Рекламные домены (geosite:category-ads-all)",
                 outboundTag = "block",
                 domains = listOf("geosite:category-ads-all")
             )
         )
         val labels = presets.map { "${it.name} [${it.outboundTag.uppercase()}]" }.toTypedArray()
         AlertDialog.Builder(context, androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert)
-            .setTitle("Добавить готовое правило Xray")
+            .setTitle("Добавить шаблон правила")
             .setItems(labels) { _, which ->
                 onAdd(presets[which].copy(id = UUID.randomUUID().toString()))
             }

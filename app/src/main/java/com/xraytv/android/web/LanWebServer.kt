@@ -373,12 +373,15 @@ class LanWebServer(
                     val j = JsonParser.parseString(body).asJsonObject
                     val presetName = j.get("preset")?.asString
                     val domainStrategy = j.get("domainStrategy")?.asString
-                    val blockAds = j.get("blockAds")?.asBoolean
+                    val bypassLan = j.get("bypassLan")?.asBoolean
                     AppStore.updateSettings(context) { s ->
+                        val parsedPreset = presetName?.let {
+                            runCatching { RoutingPreset.valueOf(it).normalized() }.getOrNull()
+                        }
                         s.copy(
-                            routingPreset = presetName?.let { runCatching { RoutingPreset.valueOf(it) }.getOrNull() } ?: s.routingPreset,
+                            routingPreset = parsedPreset ?: s.effectiveRoutingMode(),
                             domainStrategy = domainStrategy ?: s.domainStrategy,
-                            blockAds = blockAds ?: s.blockAds
+                            bypassLan = bypassLan ?: s.bypassLan
                         )
                     }
                     onDataChanged()
@@ -467,7 +470,14 @@ class LanWebServer(
                     val parsedPingMode = j.get("pingMode")?.asString?.let {
                         runCatching { PingMode.valueOf(it) }.getOrNull()
                     }
+                    val parsedInterval = j.get("subUpdateIntervalHours")?.asInt
                     AppStore.updateSettings(context) { s ->
+                        val nextInterval = parsedInterval ?: s.subUpdateIntervalHours
+                        val nextAutoUpdate = when {
+                            parsedInterval != null -> parsedInterval != 0
+                            j.has("autoUpdateSubsOnStart") -> j.get("autoUpdateSubsOnStart").asBoolean
+                            else -> s.autoUpdateSubsOnStart
+                        }
                         s.copy(
                             remoteDns = j.get("remoteDns")?.asString?.trim() ?: s.remoteDns,
                             domesticDns = j.get("domesticDns")?.asString?.trim() ?: s.domesticDns,
@@ -486,7 +496,8 @@ class LanWebServer(
                             autoConnectOnBoot = j.get("autoConnectOnBoot")?.asBoolean ?: s.autoConnectOnBoot,
                             wakeRecovery = j.get("wakeRecovery")?.asBoolean ?: s.wakeRecovery,
                             logLevel = j.get("logLevel")?.asString?.trim()?.takeIf { it.isNotBlank() } ?: s.logLevel,
-                            autoUpdateSubsOnStart = j.get("autoUpdateSubsOnStart")?.asBoolean ?: s.autoUpdateSubsOnStart,
+                            autoUpdateSubsOnStart = nextAutoUpdate,
+                            subUpdateIntervalHours = nextInterval,
                             allowLanSocks = j.get("allowLanSocks")?.asBoolean ?: s.allowLanSocks,
                             pingMode = parsedPingMode ?: s.pingMode,
                             pingTestUrl = j.get("pingTestUrl")?.asString?.trim()?.takeIf { it.isNotBlank() } ?: s.pingTestUrl,

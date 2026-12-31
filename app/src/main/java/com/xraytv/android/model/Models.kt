@@ -3,22 +3,23 @@ package com.xraytv.android.model
 import java.util.UUID
 
 enum class RoutingPreset(val titleRu: String, val descRu: String) {
-    RU_BYPASS(
-        "RU и LAN напрямую",
-        "РФ-сайты, RU IP и локальная сеть напрямую, всё остальное через VPN"
-    ),
-    BLOCKED_ONLY(
-        "Только заблокированные",
-        "YouTube, Google, Twitch, Discord, Spotify, Telegram через VPN, остальное напрямую"
-    ),
     GLOBAL(
-        "Весь трафик через VPN",
-        "Весь интернет через VPN (локальная сеть LAN напрямую)"
+        "По умолчанию: VPN",
+        "Весь трафик идёт через VPN, кроме ваших правил Direct / Block"
     ),
-    CUSTOM_ONLY(
-        "Только свои правила",
-        "Применяются только пользовательские правила маршрутизации"
-    )
+    DIRECT_DEFAULT(
+        "По умолчанию: Напрямую",
+        "Весь трафик идёт напрямую, через VPN только ваши правила Proxy"
+    ),
+    // Legacy values kept strictly for safe Gson deserialization of older settings.json
+    RU_BYPASS("По умолчанию: VPN", ""),
+    BLOCKED_ONLY("По умолчанию: Напрямую", ""),
+    CUSTOM_ONLY("По умолчанию: VPN", "");
+
+    fun normalized(): RoutingPreset = when (this) {
+        DIRECT_DEFAULT, BLOCKED_ONLY -> DIRECT_DEFAULT
+        GLOBAL, RU_BYPASS, CUSTOM_ONLY -> GLOBAL
+    }
 }
 
 enum class PerAppMode(val titleRu: String) {
@@ -88,9 +89,9 @@ data class AppSettings(
     val selectedServerId: String? = null,
     val activeSubFilterId: String? = null, // null = All
     val hideDeadServers: Boolean = false,
-    val routingPreset: RoutingPreset = RoutingPreset.RU_BYPASS,
+    val routingPreset: RoutingPreset = RoutingPreset.GLOBAL,
     val domainStrategy: String = "IPIfNonMatch", // AsIs, IPIfNonMatch, IPOnDemand
-    val blockAds: Boolean = false,
+    val blockAds: Boolean = false, // legacy field kept for JSON compatibility
     val perAppMode: PerAppMode = PerAppMode.ALL,
     val perAppPackages: Set<String> = emptySet(),
     val bypassLan: Boolean = true,
@@ -109,6 +110,8 @@ data class AppSettings(
     val autoConnectOnBoot: Boolean = false,
     val wakeRecovery: Boolean = true,
     val autoUpdateSubsOnStart: Boolean = true,
+    // null = migrate from autoUpdateSubsOnStart; 0 = off; -1 = server header interval; >0 = hours
+    val subUpdateIntervalHours: Int? = null,
     val allowLanSocks: Boolean = false,
     val socksPort: Int = 10808,
     val webUiPort: Int = 8899,
@@ -121,7 +124,13 @@ data class AppSettings(
     val customHwid: String = "",
     val geoipUrl: String = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
     val geositeUrl: String = "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
-)
+) {
+    fun effectiveRoutingMode(): RoutingPreset =
+        (routingPreset ?: RoutingPreset.GLOBAL).normalized()
+
+    fun effectiveSubUpdateIntervalHours(): Int =
+        subUpdateIntervalHours ?: if (autoUpdateSubsOnStart) 24 else 0
+}
 
 data class VpnStatusSnapshot(
     val connected: Boolean = false,

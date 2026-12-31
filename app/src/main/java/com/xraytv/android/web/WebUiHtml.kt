@@ -9,7 +9,7 @@ object WebUiHtml {
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>XrayTV — Панель управления</title>
 <style>
-:root{--bg:#0b101b;--card:#141c2c;--card2:#1a2438;--border:#26334d;--accent:#22d3ee;--green:#10b981;--red:#ef4444;--amber:#f59e0b;--text:#f1f5f9;--muted:#94a3b8}
+:root{--bg:#0b0d11;--card:#141821;--card2:#1a202d;--border:#252c3d;--accent:#38bdf8;--green:#10b981;--red:#ef4444;--amber:#f59e0b;--text:#f1f5f9;--muted:#94a3b8}
 *{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 body{background:var(--bg);color:var(--text);padding-bottom:40px}
 header{position:sticky;top:0;z-index:10;background:rgba(11,16,27,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--border);padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -110,12 +110,10 @@ pre.log{background:#070b14;border:1px solid var(--border);border-radius:10px;pad
   <!-- ROUTING -->
   <section id="tab-routing" class="hidden">
     <div class="card">
-      <h3>Базовый режим маршрутизации</h3>
+      <h3>Маршрут по умолчанию и LAN</h3>
       <select id="routingPreset">
-        <option value="RU_BYPASS">RU и LAN напрямую, остальное через VPN</option>
-        <option value="BLOCKED_ONLY">Только заблокированные (YouTube, Google, Twitch...) через VPN</option>
-        <option value="GLOBAL">Весь трафик через VPN (кроме LAN)</option>
-        <option value="CUSTOM_ONLY">Только пользовательские правила</option>
+        <option value="GLOBAL">По умолчанию: VPN (исключения через Direct / Block)</option>
+        <option value="DIRECT_DEFAULT">По умолчанию: Напрямую (через VPN только правила Proxy)</option>
       </select>
       <select id="domainStrategy">
         <option value="IPIfNonMatch">domainStrategy: IPIfNonMatch (рекомендуется)</option>
@@ -123,8 +121,8 @@ pre.log{background:#070b14;border:1px solid var(--border);border-radius:10px;pad
         <option value="IPOnDemand">domainStrategy: IPOnDemand</option>
       </select>
       <div class="switch-row">
-        <span>Блокировать рекламу (geosite:category-ads-all)</span>
-        <input type="checkbox" id="blockAds">
+        <span>Обход локальной сети (LAN)</span>
+        <input type="checkbox" id="bypassLan">
       </div>
       <div style="margin-top:10px"><button onclick="savePreset()">Сохранить режим</button></div>
     </div>
@@ -133,11 +131,11 @@ pre.log{background:#070b14;border:1px solid var(--border);border-radius:10px;pad
       <h3>Добавить / изменить правило Xray</h3>
       <div class="hint">
         Синтаксис доменов (по одному на строку или через запятую):<br>
-        <code>domain:youtube.com</code> · <code>full:api.site.com</code> · <code>keyword:google</code> · <code>regexp:^.*\.ru$</code> · <code>geosite:youtube</code> · <code>geosite:category-ru</code><br>
-        Синтаксис IP: <code>geoip:ru</code> · <code>geoip:private</code> · <code>192.168.0.0/16</code> · <code>8.8.8.8</code>
+        <code>domain:example.com</code> · <code>full:api.site.com</code> · <code>keyword:cdn</code> · <code>regexp:^.*\.ru$</code> · <code>geosite:category-ru</code> · <code>geosite:category-ads-all</code><br>
+        Синтаксис IP: <code>geoip:ru</code> · <code>geoip:private</code> · <code>192.168.1.0/24</code> · <code>8.8.8.8</code>
       </div>
       <input type="hidden" id="ruleId">
-      <input id="ruleName" placeholder="Название правила (например: Кинопоиск напрямую)">
+      <input id="ruleName" placeholder="Название правила">
       <select id="ruleOutbound">
         <option value="direct">direct — Напрямую (без VPN)</option>
         <option value="proxy">proxy — Через VPN</option>
@@ -158,7 +156,7 @@ pre.log{background:#070b14;border:1px solid var(--border);border-radius:10px;pad
     <div class="card">
       <h3>Проверка маршрута для домена / IP</h3>
       <div class="row">
-        <input id="testDomainInput" placeholder="kinopoisk.ru, youtube.com, 192.168.0.1" style="flex:1;margin:0">
+        <input id="testDomainInput" placeholder="example.com, 192.168.1.1" style="flex:1;margin:0">
         <button class="sec" onclick="testDomain()">Проверить</button>
       </div>
       <div id="testDomainRes" class="hint" style="margin-top:8px;margin-bottom:0"></div>
@@ -199,9 +197,8 @@ pre.log{background:#070b14;border:1px solid var(--border);border-radius:10px;pad
       <h3>DNS и сеть</h3>
       <div class="hint">Удалённый DNS (через VPN):</div>
       <input id="remoteDns" placeholder="1.1.1.1">
-      <div class="hint">Домашний DNS (для прямых/RU запросов):</div>
+      <div class="hint">Прямой DNS (для Direct-правил):</div>
       <input id="domesticDns" placeholder="77.88.8.8">
-      <div class="switch-row"><span>Обход локальной сети (LAN)</span><input type="checkbox" id="bypassLan"></div>
       <div class="switch-row"><span>Sniffing доменов (http/tls/quic)</span><input type="checkbox" id="enableSniffing"></div>
       <div class="switch-row"><span>FakeDNS (ускоряет DNS и маршрутизацию)</span><input type="checkbox" id="enableFakeDns"></div>
       <div class="switch-row"><span>Mux (мультиплексирование)</span><input type="checkbox" id="enableMux"></div>
@@ -210,8 +207,18 @@ pre.log{background:#070b14;border:1px solid var(--border);border-radius:10px;pad
       <div class="switch-row"><span>IPv6 в туннеле</span><input type="checkbox" id="enableIpv6"></div>
       <div class="switch-row"><span>Автоподключение при включении приставки</span><input type="checkbox" id="autoConnectOnBoot"></div>
       <div class="switch-row"><span>Автовосстановление туннеля после сна ТВ</span><input type="checkbox" id="wakeRecovery"></div>
-      <div class="switch-row"><span>Автообновление подписок при старте</span><input type="checkbox" id="autoUpdateSubsOnStart"></div>
       <div class="switch-row"><span>Доступ к SOCKS5 из локальной сети (порт 10808)</span><input type="checkbox" id="allowLanSocks"></div>
+      <div class="hint" style="margin-top:8px">Таймер автообновления подписок:</div>
+      <select id="subUpdateIntervalHours">
+        <option value="0">Выключено</option>
+        <option value="-1">По заголовку подписки (сервер)</option>
+        <option value="1">Каждый час</option>
+        <option value="6">Каждые 6 часов</option>
+        <option value="12">Каждые 12 часов</option>
+        <option value="24">Каждые 24 часа</option>
+        <option value="72">Раз в 3 дня</option>
+        <option value="168">Раз в 7 дней</option>
+      </select>
       <div class="hint" style="margin-top:8px">Уровень логов Xray-core:</div>
       <select id="logLevel"><option value="warning">warning</option><option value="info">info (подробные маршруты)</option><option value="error">error</option><option value="none">none</option></select>
     </div>
@@ -325,9 +332,10 @@ async function loadState(){
   renderServers();
 
   // Routing
-  document.getElementById('routingPreset').value = s.routingPreset || 'RU_BYPASS';
+  const normPreset = (s.routingPreset === 'DIRECT_DEFAULT' || s.routingPreset === 'BLOCKED_ONLY') ? 'DIRECT_DEFAULT' : 'GLOBAL';
+  document.getElementById('routingPreset').value = normPreset;
   document.getElementById('domainStrategy').value = s.domainStrategy || 'IPIfNonMatch';
-  document.getElementById('blockAds').checked = !!s.blockAds;
+  document.getElementById('bypassLan').checked = s.bypassLan !== false;
   const rules = STATE.rules || [];
   document.getElementById('rulesList').innerHTML = rules.length ? rules.map(r=>{
     const allP = [].concat(r.domains||[], r.ips||[]);
@@ -354,7 +362,6 @@ async function loadState(){
   document.getElementById('pingTestUrl').value = s.pingTestUrl || 'https://www.gstatic.com/generate_204';
   document.getElementById('remoteDns').value = s.remoteDns || '1.1.1.1';
   document.getElementById('domesticDns').value = s.domesticDns || '77.88.8.8';
-  document.getElementById('bypassLan').checked = s.bypassLan !== false;
   document.getElementById('enableSniffing').checked = s.enableSniffing !== false;
   document.getElementById('enableFakeDns').checked = !!s.enableFakeDns;
   document.getElementById('enableMux').checked = !!s.enableMux;
@@ -364,7 +371,10 @@ async function loadState(){
   document.getElementById('autoConnectOnBoot').checked = !!s.autoConnectOnBoot;
   document.getElementById('wakeRecovery').checked = s.wakeRecovery !== false;
   document.getElementById('logLevel').value = s.logLevel || 'warning';
-  document.getElementById('autoUpdateSubsOnStart').checked = s.autoUpdateSubsOnStart !== false;
+  const subHours = (s.subUpdateIntervalHours !== undefined && s.subUpdateIntervalHours !== null)
+    ? s.subUpdateIntervalHours
+    : (s.autoUpdateSubsOnStart !== false ? 24 : 0);
+  document.getElementById('subUpdateIntervalHours').value = String(subHours);
   document.getElementById('allowLanSocks').checked = !!s.allowLanSocks;
   document.getElementById('enableFragment').checked = !!s.enableFragment;
   document.getElementById('fragPackets').value = s.fragmentPackets || 'tlshello';
@@ -433,7 +443,7 @@ async function savePreset(){
   await api('/api/routing/preset',{
     preset:document.getElementById('routingPreset').value,
     domainStrategy:document.getElementById('domainStrategy').value,
-    blockAds:document.getElementById('blockAds').checked
+    bypassLan:document.getElementById('bypassLan').checked
   });
   loadState();
 }
@@ -504,7 +514,7 @@ async function saveSettings(){
     autoConnectOnBoot:document.getElementById('autoConnectOnBoot').checked,
     wakeRecovery:document.getElementById('wakeRecovery').checked,
     logLevel:document.getElementById('logLevel').value,
-    autoUpdateSubsOnStart:document.getElementById('autoUpdateSubsOnStart').checked,
+    subUpdateIntervalHours:parseInt(document.getElementById('subUpdateIntervalHours').value, 10),
     allowLanSocks:document.getElementById('allowLanSocks').checked,
     enableFragment:document.getElementById('enableFragment').checked,
     fragmentPackets:document.getElementById('fragPackets').value,

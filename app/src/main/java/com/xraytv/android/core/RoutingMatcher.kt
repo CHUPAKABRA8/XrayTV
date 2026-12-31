@@ -96,41 +96,12 @@ object RoutingMatcher {
             }
         }
 
-        // 3. AdBlock check
-        if (settings.blockAds && !isIp) {
-            val adHints = listOf("doubleclick.net", "googlesyndication.com", "adservice.google", "mc.yandex.ru", "an.yandex.ru")
-            if (adHints.any { target == it || target.endsWith(".$it") }) {
-                return RoutingTestResult(target, "block", "Антиреклама (geosite:category-ads-all)")
-            }
-        }
-
-        // 4. Active preset
-        return when (settings.routingPreset) {
-            RoutingPreset.RU_BYPASS -> {
-                if (!isIp && (target.endsWith(".ru") || target.endsWith(".su") || target.endsWith(".xn--p1ai") ||
-                        listOf("vk.com", "vkvideo.ru", "yandex.com", "ozon.ru", "wildberries.ru", "kinopoisk.ru").any { target == it || target.endsWith(".$it") })) {
-                    RoutingTestResult(target, "direct", "Пресет «RU + LAN напрямую» (geosite:category-ru)")
-                } else {
-                    RoutingTestResult(target, "proxy", "Пресет «RU + LAN напрямую» (по умолчанию -> VPN; для IP также проверяется geoip:ru в Xray)")
-                }
-            }
-            RoutingPreset.BLOCKED_ONLY -> {
-                val proxied = listOf(
-                    "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "google.com",
-                    "twitch.tv", "ttvnw.net", "netflix.com", "spotify.com", "discord.com",
-                    "discord.gg", "x.com", "twitter.com", "instagram.com", "facebook.com",
-                    "openai.com", "chatgpt.com", "telegram.org", "t.me"
-                )
-                if (!isIp && proxied.any { target == it || target.endsWith(".$it") }) {
-                    RoutingTestResult(target, "proxy", "Пресет «Только заблокированные» (geosite)")
-                } else {
-                    RoutingTestResult(target, "direct", "Пресет «Только заблокированные» (остальное напрямую)")
-                }
-            }
-            RoutingPreset.GLOBAL ->
-                RoutingTestResult(target, "proxy", "Пресет «Весь трафик через VPN»")
-            RoutingPreset.CUSTOM_ONLY ->
-                RoutingTestResult(target, "proxy", "Нет совпадения в своих правилах -> по умолчанию proxy")
+        // 3. Default route (no hidden magic rules)
+        return when (settings.effectiveRoutingMode()) {
+            RoutingPreset.DIRECT_DEFAULT ->
+                RoutingTestResult(target, "direct", "По умолчанию: Напрямую (нет совпадения в правилах)")
+            else ->
+                RoutingTestResult(target, "proxy", "По умолчанию: VPN (нет совпадения в правилах)")
         }
     }
 
