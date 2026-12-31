@@ -180,7 +180,8 @@ class LanWebServer(
                     Triple("200 OK", "application/json", buildStateJson())
 
                 method == "GET" && path == "/api/apps" -> {
-                    val apps = Formatters.getInstalledApps(context)
+                    val includeSys = queryStr.split("&").any { it == "system=1" || it == "system=true" }
+                    val apps = Formatters.getInstalledApps(context, includeSys)
                     Triple("200 OK", "application/json", gson.toJson(apps))
                 }
 
@@ -302,6 +303,14 @@ class LanWebServer(
                         },
                         onFailure = { errJson(it.message ?: "Ошибка обновления") }
                     )
+                }
+
+                method == "POST" && path == "/api/subscription/toggleAutoUpdate" -> {
+                    val j = JsonParser.parseString(body).asJsonObject
+                    val id = j.get("id")?.asString.orEmpty()
+                    val on = SubscriptionManager.toggleSubscriptionAutoUpdate(context, id)
+                    onDataChanged()
+                    okJson("Автообновление: ${if (on) "ВКЛ" else "ВЫКЛ"}")
                 }
 
                 method == "POST" && path == "/api/subscription/delete" -> {

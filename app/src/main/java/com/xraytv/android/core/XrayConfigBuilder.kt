@@ -324,11 +324,21 @@ object XrayConfigBuilder {
 
         val mode = settings.effectiveRoutingMode()
 
+        // 0. Always resolve the VPN server's own hostname directly first (prevents bootstrap deadlock
+        // even if a broad proxy rule matches the server's parent domain)
+        if (profile.address.isNotBlank() && !isIpAddress(profile.address)) {
+            servers.add(
+                buildDnsServerObj(
+                    domesticDns,
+                    "dns-domestic",
+                    setOf("full:${profile.address}"),
+                    skipFallback = true
+                )
+            )
+        }
+
         // 1. Collect explicit domain sets for split-DNS
         val directDomains = linkedSetOf<String>()
-        if (profile.address.isNotBlank() && !isIpAddress(profile.address)) {
-            directDomains.add("full:${profile.address}")
-        }
         if (settings.bypassLan) {
             directDomains.add("geosite:private")
         }
@@ -353,7 +363,7 @@ object XrayConfigBuilder {
             }
             servers.add(buildDnsServerObj(domesticDns, "dns-domestic", emptySet(), skipFallback = false))
         } else {
-            // Default traffic goes via VPN -> default DNS is remote, explicit direct rules & proxy host use domestic DNS
+            // Default traffic goes via VPN -> default DNS is remote, explicit direct rules use domestic DNS
             if (proxyDomains.isNotEmpty()) {
                 servers.add(buildDnsServerObj(remoteDns, "dns-remote", proxyDomains, skipFallback = true))
             }
@@ -422,6 +432,18 @@ object XrayConfigBuilder {
         rules.add(JsonObject().apply {
             addProperty("type", "field")
             add("inboundTag", JsonArray().apply { add("dns-remote") })
+            addProperty("outboundTag", "proxy")
+        })
+
+        // 2b. Ensure XrayTV's own Exit IP probe via local SOCKS5 always tests the proxy tunnel
+        // even when default route is DIRECT_DEFAULT (never affects TUN traffic).
+        rules.add(JsonObject().apply {
+            addProperty("type", "field")
+            add("inboundTag", JsonArray().apply { add("socks") })
+            add("domain", JsonArray().apply {
+                add("full:ipwho.is")
+                add("full:api.ip.sb")
+            })
             addProperty("outboundTag", "proxy")
         })
 

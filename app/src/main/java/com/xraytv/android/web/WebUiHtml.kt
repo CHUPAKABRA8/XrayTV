@@ -178,7 +178,14 @@ pre.log{background:#070b14;border:1px solid var(--border);border-radius:10px;pad
         <option value="PROXY_ONLY">Только выбранные идут через VPN</option>
       </select>
       <input id="appSearch" placeholder="Поиск приложения..." oninput="renderApps()">
-      <button onclick="saveApps()" style="margin-bottom:10px">Сохранить список приложений</button>
+      <div class="switch-row" style="margin-bottom:8px">
+        <span>Показать системные приложения</span>
+        <input type="checkbox" id="showSystemApps" onchange="loadApps()">
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <button onclick="saveApps()">Сохранить список</button>
+        <button class="sec" onclick="clearApps()">Сбросить выбор</button>
+      </div>
       <div id="appsList"></div>
     </div>
   </section>
@@ -221,6 +228,7 @@ pre.log{background:#070b14;border:1px solid var(--border);border-radius:10px;pad
       </select>
       <div class="hint" style="margin-top:8px">Уровень логов Xray-core:</div>
       <select id="logLevel"><option value="warning">warning</option><option value="info">info (подробные маршруты)</option><option value="error">error</option><option value="none">none</option></select>
+      <div style="margin-top:8px"><button onclick="saveSettings()">Сохранить настройки</button></div>
     </div>
     <div class="card">
       <h3>Резервная копия и диагностика</h3>
@@ -323,8 +331,10 @@ async function loadState(){
   document.getElementById('subsList').innerHTML = subs.length ? subs.map(sub=>{
     const used = (sub.uploadBytes>=0 && sub.downloadBytes>=0) ? (sub.uploadBytes+sub.downloadBytes) : -1;
     const info = sub.totalBytes>0 ? (fmtBytes(used)+' / '+fmtBytes(sub.totalBytes)) : 'Подписка';
-    return '<div class="item"><div><b>'+esc(sub.name)+'</b><div class="meta">'+esc(info)+' · '+esc(sub.url)+'</div></div>'
-      +'<div class="row"><button class="sec sm" onclick="updateSub(\''+sub.id+'\')">↻</button>'
+    const autoStr = sub.autoUpdate === false ? ' · автообн. выкл' : '';
+    return '<div class="item"><div><b>'+esc(sub.name)+'</b><div class="meta">'+esc(info+autoStr)+' · '+esc(sub.url)+'</div></div>'
+      +'<div class="row"><button class="sec sm" onclick="toggleSubAuto(\''+sub.id+'\')">'+(sub.autoUpdate===false?'Авто: ВЫКЛ':'Авто: ВКЛ')+'</button>'
+      +'<button class="sec sm" onclick="updateSub(\''+sub.id+'\')">↻</button>'
       +'<button class="red sm" onclick="deleteSub(\''+sub.id+'\')">✕</button></div></div>';
   }).join('') : '<div class="hint">Подписок пока нет. Добавьте URL выше.</div>';
 
@@ -396,6 +406,7 @@ async function addSub(){
   if(r.ok){document.getElementById('subUrl').value='';document.getElementById('subName').value='';loadState();}
 }
 async function updateSub(id){ toast('Обновление...'); await api('/api/subscription/update',{id}); loadState(); }
+async function toggleSubAuto(id){ await api('/api/subscription/toggleAutoUpdate',{id}); loadState(); }
 async function deleteSub(id){ await api('/api/subscription/delete',{id}); loadState(); }
 async function importRaw(){
   const text=document.getElementById('rawText').value.trim();
@@ -479,9 +490,11 @@ async function moveRule(id,delta){ await api('/api/routing/rule/move',{id,delta}
 async function deleteRule(id){ await api('/api/routing/rule/delete',{id}); loadState(); }
 
 async function loadApps(){
-  APPS = await api('/api/apps');
+  const sys = document.getElementById('showSystemApps')?.checked ? '?system=1' : '';
+  APPS = await api('/api/apps'+sys);
   renderApps();
 }
+function clearApps(){ SELECTED_PKGS.clear(); renderApps(); }
 function renderApps(){
   const q=(document.getElementById('appSearch').value||'').toLowerCase();
   const filtered=APPS.filter(a=>a.label.toLowerCase().includes(q)||a.packageName.toLowerCase().includes(q));

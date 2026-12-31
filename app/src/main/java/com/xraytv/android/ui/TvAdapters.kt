@@ -145,7 +145,8 @@ class SubscriptionAdapter(
         val quota = if (sub.totalBytes > 0) "${Formatters.formatBytes(used)} / ${Formatters.formatBytes(sub.totalBytes)}" else ""
         val exp = Formatters.formatExpiryWithDays(sub.expireTimestamp)
         val upd = "обн. ${Formatters.formatDateTimeMillis(sub.lastUpdated)}"
-        holder.tvMeta.text = listOf(quota, exp, upd).filter { it.isNotBlank() }.joinToString(" · ")
+        val autoTag = if (!sub.autoUpdate) "автообн. выкл" else ""
+        holder.tvMeta.text = listOf(quota, exp, upd, autoTag).filter { it.isNotBlank() }.joinToString(" · ")
         holder.itemView.setOnClickListener { onClick(sub) }
         holder.itemView.setOnLongClickListener {
             onLongClick(sub)
@@ -262,6 +263,12 @@ class AppSplitAdapter(
         holder.tvName.text = item.label
         holder.tvPkg.text = item.packageName
         holder.tvCheck.text = if (checked) "[✓]" else "[ ]"
+        holder.tvCheck.setTextColor(
+            ContextCompat.getColor(
+                holder.itemView.context,
+                if (checked) R.color.accent_green else R.color.text_secondary
+            )
+        )
         holder.ivIcon.tag = item.packageName
 
         val cached = iconCache.get(item.packageName)

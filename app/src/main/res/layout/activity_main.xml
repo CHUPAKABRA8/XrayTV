@@ -58,7 +58,8 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:nextFocusDown="@id/rvServers"
+                android:nextFocusDown="@id/btnSearchServers"
+                android:nextFocusLeft="@id/btnPower"
                 android:paddingStart="13dp"
                 android:paddingEnd="13dp"
                 android:text="Метод: Proxy GET"
@@ -75,7 +76,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:nextFocusDown="@id/rvServers"
+                android:nextFocusDown="@id/btnHideDead"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"
                 android:text="Проверить"
@@ -92,7 +93,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:nextFocusDown="@id/rvServers"
+                android:nextFocusDown="@id/btnSortPing"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"
                 android:text="Подписки"
@@ -108,7 +109,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:nextFocusDown="@id/rvServers"
+                android:nextFocusDown="@id/btnHomeUpdateSubs"
                 android:paddingStart="16dp"
                 android:paddingEnd="16dp"
                 android:text="Настройки"
@@ -496,6 +497,7 @@
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center_vertical"
+                    android:nextFocusRight="@id/btnRouteDefaultVpn"
                     android:paddingStart="14dp"
                     android:paddingEnd="12dp"
                     android:text="Маршрутизация"
@@ -512,6 +514,7 @@
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center_vertical"
+                    android:nextFocusRight="@id/btnAppsAll"
                     android:paddingStart="14dp"
                     android:paddingEnd="12dp"
                     android:text="Приложения"
@@ -528,6 +531,7 @@
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center_vertical"
+                    android:nextFocusRight="@id/btnSetPingMode"
                     android:paddingStart="14dp"
                     android:paddingEnd="12dp"
                     android:text="Сеть и Xray"
@@ -543,6 +547,7 @@
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center_vertical"
+                    android:nextFocusRight="@id/btnLogFilterAll"
                     android:paddingStart="14dp"
                     android:paddingEnd="12dp"
                     android:text="Логи и ядро"
@@ -567,6 +572,7 @@
 
             <!-- SETTINGS CONTENT -->
             <FrameLayout
+                android:id="@+id/settingsContent"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
@@ -679,19 +685,19 @@
                             android:layout_height="wrap_content"
                             android:gravity="center_vertical"
                             android:orientation="horizontal"
-                            android:paddingBottom="10dp">
+                            android:paddingBottom="6dp">
 
                             <TextView
                                 android:id="@+id/btnManualAddSub"
-                                android:layout_width="wrap_content"
-                                android:layout_height="38dp"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
                                 android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
                                 android:background="@drawable/tv_btn_bg"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:gravity="center"
-                                android:paddingStart="12dp"
-                                android:paddingEnd="12dp"
+                                android:maxLines="1"
                                 android:text="+ URL подписки"
                                 android:textColor="@color/tv_btn_text"
                                 android:textSize="12sp"
@@ -699,31 +705,54 @@
 
                             <TextView
                                 android:id="@+id/btnManualImportRaw"
-                                android:layout_width="wrap_content"
-                                android:layout_height="38dp"
-                                android:layout_marginEnd="6dp"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_weight="1"
                                 android:background="@drawable/tv_btn_bg"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:gravity="center"
-                                android:paddingStart="12dp"
-                                android:paddingEnd="12dp"
+                                android:maxLines="1"
                                 android:text="+ Ссылка / JSON"
                                 android:textColor="@color/tv_btn_text"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingBottom="10dp">
 
                             <TextView
                                 android:id="@+id/btnRefreshAllSubs"
-                                android:layout_width="wrap_content"
-                                android:layout_height="38dp"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
                                 android:background="@drawable/tv_btn_bg"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:gravity="center"
-                                android:paddingStart="12dp"
-                                android:paddingEnd="12dp"
+                                android:maxLines="1"
                                 android:text="Обновить все"
+                                android:textColor="@color/tv_btn_text"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:id="@+id/btnSubsAutoUpdate"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/tv_btn_bg"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="Автообновление: 24 ч"
                                 android:textColor="@color/tv_btn_text"
                                 android:textSize="12sp" />
                         </LinearLayout>
@@ -1031,6 +1060,8 @@
                     android:id="@+id/setPanelNetwork"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
+                    android:paddingEnd="10dp"
+                    android:scrollbarStyle="outsideOverlay"
                     android:visibility="gone">
 
                     <LinearLayout
@@ -1458,8 +1489,10 @@
                         android:layout_height="0dp"
                         android:layout_weight="1"
                         android:background="@drawable/tv_card_bg"
+                        android:clipToPadding="true"
                         android:focusable="true"
-                        android:nextFocusLeft="@id/tabSetLogs">
+                        android:nextFocusLeft="@id/tabSetLogs"
+                        android:padding="4dp">
 
                         <TextView
                             android:id="@+id/tvLogs"

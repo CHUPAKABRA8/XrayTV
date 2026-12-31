@@ -10,8 +10,10 @@ import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.view.FocusFinder
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
@@ -62,6 +64,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var viewHome: View
     private lateinit var viewSettings: View
+    private lateinit var settingsRail: ViewGroup
+    private lateinit var settingsContent: ViewGroup
     private lateinit var settingsTabButtons: Map<SettingsTab, TextView>
     private lateinit var settingsPanels: Map<SettingsTab, View>
 
@@ -116,6 +120,8 @@ class MainActivity : AppCompatActivity() {
 
         viewHome = findViewById(R.id.viewHome)
         viewSettings = findViewById(R.id.viewSettings)
+        settingsRail = findViewById(R.id.settingsRail)
+        settingsContent = findViewById(R.id.settingsContent)
 
         initSettingsNav()
         initAdapters()
@@ -183,6 +189,42 @@ class MainActivity : AppCompatActivity() {
         stopActivePingScan(silent = true)
         stopLanWebServer(silent = true)
         super.onDestroy()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (inSettings && event.action == KeyEvent.ACTION_DOWN) {
+            val focused = currentFocus
+            if (focused != null && isDescendantOf(focused, settingsContent)) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        val next = FocusFinder.getInstance().findNextFocus(settingsContent, focused, View.FOCUS_DOWN)
+                        if (next == null) return true // stay at bottom of settings panel, never jump sideways into rail!
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        val next = FocusFinder.getInstance().findNextFocus(viewSettings as ViewGroup, focused, View.FOCUS_UP)
+                        if (next != null && isDescendantOf(next, settingsRail)) return true // never escape upward into rail!
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        val next = FocusFinder.getInstance().findNextFocus(settingsContent, focused, View.FOCUS_LEFT)
+                        if (next == null) {
+                            // Returning to left rail from any scrolled row must land on the active tab, never switch tabs!
+                            settingsTabButtons[currentSettingsTab]?.requestFocus()
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun isDescendantOf(view: View, ancestor: View): Boolean {
+        var cur: android.view.ViewParent? = view.parent
+        while (cur != null) {
+            if (cur === ancestor) return true
+            cur = cur.parent
+        }
+        return false
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -459,6 +501,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         findViewById<View>(R.id.btnRefreshAllSubs).setOnClickListener { updateAllSubscriptions() }
+        findViewById<View>(R.id.btnSubsAutoUpdate).setOnClickListener { openSubUpdateIntervalPicker() }
 
         // Routing (clean default route + Bypass LAN + custom rules)
         findViewById<View>(R.id.btnRouteDefaultVpn).setOnClickListener { setRoutingPreset(RoutingPreset.GLOBAL) }
@@ -724,19 +767,7 @@ class MainActivity : AppCompatActivity() {
             refreshUi()
             reloadIfConnected()
         }
-        findViewById<View>(R.id.btnSetSubUpdateInterval).setOnClickListener {
-            val curHours = AppStore.loadSettings(this).effectiveSubUpdateIntervalHours()
-            TvDialogs.showSubUpdateIntervalDialog(this, curHours) { hours ->
-                AppStore.updateSettings(this) {
-                    it.copy(
-                        subUpdateIntervalHours = hours,
-                        autoUpdateSubsOnStart = hours != 0
-                    )
-                }
-                refreshUi()
-                toast("Автообновление: ${formatSubUpdateInterval(hours)}")
-            }
-        }
+        findViewById<View>(R.id.btnSetSubUpdateInterval).setOnClickListener { openSubUpdateIntervalPicker() }
         findViewById<View>(R.id.btnSetLanSocks).setOnClickListener {
             AppStore.updateSettings(this) { it.copy(allowLanSocks = !it.allowLanSocks) }
             refreshUi()
@@ -818,9 +849,11 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             val text = AppStore.readLiveLogs(this@MainActivity, logFilter, 160)
             withContext(Dispatchers.Main) {
-                findViewById<TextView>(R.id.tvLogs).text = text
+                val tv = findViewById<TextView>(R.id.tvLogs)
+                tv.text = text
                 val scroll = findViewById<android.widget.ScrollView>(R.id.scrollLogs)
-                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                // Use scrollTo instead of fullScroll so scrolling never steals D-pad focus from the rail/tabs
+                scroll.post { scroll.scrollTo(0, tv.bottom) }
             }
         }
     }
@@ -1013,6 +1046,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openSubUpdateIntervalPicker() {
+        val curHours = AppStore.loadSettings(this).effectiveSubUpdateIntervalHours()
+        TvDialogs.showSubUpdateIntervalDialog(this, curHours) { hours ->
+            AppStore.updateSettings(this) {
+                it.copy(
+                    subUpdateIntervalHours = hours,
+                    autoUpdateSubsOnStart = hours != 0
+                )
+            }
+            refreshUi()
+            toast("Автообновление: ${formatSubUpdateInterval(hours)}")
+        }
+    }
+
     private fun runExitIpCheck() {
         toast("Проверка выходного IP через туннель...")
         lifecycleScope.launch {
@@ -1021,14 +1068,17 @@ class MainActivity : AppCompatActivity() {
                 onSuccess = { info ->
                     val loc = listOf(info.country, info.city).filter { it.isNotBlank() }.joinToString(", ")
                     lastExitIpSummary = "${info.ip} ($loc) · ${info.delayMs} мс"
+                    AppStore.appendLog(this@MainActivity, "IP", "Выходной IP: $lastExitIpSummary")
                     toast("IP: $lastExitIpSummary")
                 },
                 onFailure = {
                     lastExitIpSummary = null
+                    AppStore.appendLog(this@MainActivity, "IP", "Ошибка проверки IP: ${it.message}")
                     toast("Ошибка проверки IP: ${it.message}")
                 }
             )
             refreshUi()
+            if (inSettings && currentSettingsTab == SettingsTab.LOGS) loadLogsAsync()
         }
     }
 
@@ -1277,6 +1327,9 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<TextView>(R.id.tvHwidPreview).text =
             if (settings.sendHwid) "HWID: ${hwid.take(18)}..." else "HWID: отключён"
+        val subHours = settings.effectiveSubUpdateIntervalHours()
+        findViewById<TextView>(R.id.btnSubsAutoUpdate).text =
+            "Автообновление: ${formatSubUpdateShort(subHours)}"
         val counts = allServers.groupBy { it.subId ?: "" }.mapValues { it.value.size }
         findViewById<View>(R.id.tvSubsEmpty).visibility = if (subs.isEmpty()) View.VISIBLE else View.GONE
         subAdapter.submit(subs, counts)
@@ -1315,8 +1368,10 @@ class MainActivity : AppCompatActivity() {
             "URL проверки задержки: ${settings.pingTestUrl}"
         findViewById<TextView>(R.id.btnSetHwid).text =
             "Передача HWID при загрузке подписки: ${if (settings.sendHwid) "ВКЛ" else "ВЫКЛ"}"
-        findViewById<TextView>(R.id.btnSetCustomHwid).text =
-            "HWID: $hwid${if (settings.customHwid.isNotBlank()) " (ручной)" else " (авто)"}"
+        findViewById<TextView>(R.id.btnSetCustomHwid).apply {
+            text = "HWID: $hwid${if (settings.customHwid.isNotBlank()) " (ручной)" else " (авто)"}"
+            alpha = if (settings.sendHwid) 1f else 0.45f
+        }
         findViewById<TextView>(R.id.btnSetRemoteDns).text =
             "Удалённый DNS (VPN): ${settings.remoteDns}"
         findViewById<TextView>(R.id.btnSetDomesticDns).text =
@@ -1356,6 +1411,14 @@ class MainActivity : AppCompatActivity() {
         72 -> "раз в 3 дня"
         168 -> "раз в 7 дней"
         else -> "каждые $hours ч"
+    }
+
+    private fun formatSubUpdateShort(hours: Int): String = when (hours) {
+        0 -> "Выкл"
+        -1 -> "сервер"
+        72 -> "3 дн."
+        168 -> "7 дн."
+        else -> "$hours ч"
     }
 
     private fun toast(msg: String) {

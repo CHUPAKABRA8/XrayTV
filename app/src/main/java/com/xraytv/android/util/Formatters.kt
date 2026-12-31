@@ -123,9 +123,13 @@ object Formatters {
         val selfPkg = context.packageName
         return pm.getInstalledApplications(0)
             .filter { app ->
-                app.packageName != selfPkg &&
-                    (includeSystem || (app.flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
-                        (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0)
+                if (app.packageName == selfPkg) return@filter false
+                if (includeSystem) return@filter true
+                val isUserApp = (app.flags and ApplicationInfo.FLAG_SYSTEM) == 0
+                if (isUserApp) return@filter true
+                // For preinstalled/updated system apps, show only launchable apps (hide WebView, Remote Service, etc.)
+                pm.getLeanbackLaunchIntentForPackage(app.packageName) != null ||
+                    pm.getLaunchIntentForPackage(app.packageName) != null
             }
             .map { app ->
                 InstalledAppItem(
